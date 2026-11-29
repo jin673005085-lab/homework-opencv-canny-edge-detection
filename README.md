@@ -1,20 +1,34 @@
-# OpenCV Canny 上下边缘检测
+# OpenCV Canny 边缘检测
 
-程序先将原图转成灰度图，经 5×5 高斯滤波后调用 `cv::Canny`，生成黑白边缘图。再用 `cv::HoughLinesP` 找直线段，从与水平方向夹角不超过 30° 的候选线中选出有共同横向范围、彼此分开的上下边界。候选线之间的横向重叠越宽、垂直间距越大，得分越高。
+程序先把原图转为灰度图，再经过 5×5 高斯滤波和 Canny 双阈值检测，得到黑底白线的边缘图。
 
-红线标记上边缘，绿线标记下边缘。每条线沿检测到的斜率向两端延长，并由 `cv::clipLine` 裁剪到原图边框。斜线可以与上、下边框相交。
+## 作业结果
 
-![红色上边缘和绿色下边缘延长到图像边框](示例-标注.png)
+| 零件原图 | 黑白 Canny 边缘图 |
+| --- | --- |
+| <img src="examples/workpiece.jpg" width="300" alt="零件原图，左端是圆弧，中间有一个方孔和两个圆孔"> | <img src="examples/workpiece-canny.png" width="300" alt="黑底白线的 Canny 边缘图"> |
+| **模式一 · 延长最外侧上下边缘** | **模式二 · 提取各方向的直线边缘** |
+| <img src="examples/workpiece-outer.png" width="300" alt="红色上边和绿色下边沿原斜率延长到图像边框"> | <img src="examples/workpiece-straight.png" width="300" alt="黄色标出零件的直边和方孔四边"> |
 
 ## 运行
 
-编译后，在仓库根目录执行。
+编译后，在仓库根目录执行。命令使用上面的零件原图，并把结果保存到新的 PNG 文件。
+
+### 模式一 · 延长最外侧上下边缘
+
+用 `cv::HoughLinesP` 找出直线段，按横向重叠范围和垂直间距选择一对外侧边界。把红色上边和绿色下边沿原斜率延长到原图边框，同时另存黑白 Canny 图。候选线与水平的夹角最大为 30°。如果选不到两条边界，黑白 Canny 图仍会保存。
 
 ```powershell
-.\build\Release\canny_edges.exe '.\示例.png' '.\我的结果.png' '.\我的Canny.png'
+.\build\Release\canny_edges.exe --outer '.\examples\workpiece.jpg' '.\我的延长线.png' '.\我的Canny.png'
 ```
 
-把 `示例.png` 换成自己的图片路径。最后一个参数可省略。程序仅创建新的 `.png` 输出文件。无法找到两条边界时，程序会报告错误，并保留已请求生成的黑白边缘图。
+### 模式二 · 提取各方向的直线边缘
+
+用 `cv::findContours` 获取 Canny 轮廓，再用 `cv::approxPolyDP` 拟合直线段。黄色线保留检测到的位置和长度，可标出长边、与其垂直的短边以及方孔四边。直线拟合容许约 1 个像素的误差，线段至少长 10 像素，大图的最短长度随图像尺寸增加。非常平缓的弧线可能符合这一近似。
+
+```powershell
+.\build\Release\canny_edges.exe --straight '.\examples\workpiece.jpg' '.\我的直线边缘.png'
+```
 
 ## 用 CMake 编译和测试
 
@@ -28,4 +42,4 @@ ctest --test-dir build -C Release --output-on-failure
 
 如果使用 OpenCV 的动态库，把包含相应 DLL 的目录加入 `PATH`。如果使用同级「图像旋转」项目中已有的 `opencv-install` 静态库，配置时将 `-DOpenCV_DIR=...` 换成 `-DOpenCV_STATIC=ON` 即可。
 
-适合上下边缘较直、对比度明显的单个目标，比如板材或纸张。复杂背景里的长直线可能被选中。`main.cpp` 的 `cannyEdges` 中可以调整 Canny 的低、高阈值（默认 `50` 和 `150`）。
+可以在 `main.cpp` 的 `cannyEdges` 函数中调整 Canny 的低、高阈值，默认为 `50` 和 `150`。模式一适用于上下边缘较直、对比明显的单个目标，复杂背景中的长直线可能影响选线。

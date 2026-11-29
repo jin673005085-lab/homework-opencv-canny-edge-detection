@@ -75,6 +75,36 @@ static std::optional<Boundaries> findBoundaries(const cv::Mat& edges) {
     return best;
 }
 
+static std::vector<Segment> findStraightEdges(const cv::Mat& edges) {
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(edges, contours, cv::RETR_LIST, cv::CHAIN_APPROX_NONE);
+    const int minLength = std::max(10, std::min(edges.cols, edges.rows) / 12);
+    std::vector<Segment> lines;
+    for (const auto& contour : contours) {
+        // shortcut: a long shallow arc can fit within about one pixel; use curvature fitting if it must be rejected.
+        std::vector<cv::Point> corners;
+        cv::approxPolyDP(contour, corners, 1.05, true);
+        for (std::size_t i = 0; i < corners.size(); ++i) {
+            const auto& a = corners[i];
+            const auto& b = corners[(i + 1) % corners.size()];
+            const cv::Point direction = b - a;
+            const double length = cv::norm(direction);
+            if (length < minLength) continue;
+            if (length < 2 * minLength && corners.size() >= 4) {
+                const cv::Point before = a - corners[(i + corners.size() - 1) % corners.size()];
+                const cv::Point after = corners[(i + 2) % corners.size()] - b;
+                const double turnIn = std::atan2(before.cross(direction), before.ddot(direction));
+                const double turnOut = std::atan2(direction.cross(after), direction.ddot(after));
+                // Successive small turns in the same direction indicate a rounded corner.
+                if (turnIn * turnOut > 0 && std::min(std::abs(turnIn), std::abs(turnOut)) >= CV_PI / 12 &&
+                    std::max(std::abs(turnIn), std::abs(turnOut)) <= CV_PI / 3) continue;
+            }
+            lines.emplace_back(a.x, a.y, b.x, b.y);
+        }
+    }
+    return lines;
+}
+
 static std::array<cv::Point, 2> extendToBorder(const Segment& segment, cv::Size size) {
     cv::Point2l left(0, std::llround(yAt(segment, 0)));
     cv::Point2l right(size.width - 1, std::llround(yAt(segment, size.width - 1)));
@@ -126,7 +156,26 @@ static void selfTest() {
     const std::vector<cv::Point> polygon{{55, 49}, {265, 91}, {265, 163}, {55, 121}};
     cv::fillConvexPoly(image, polygon, cv::Scalar::all(255));
     cv::line(image, {60, 85}, {260, 125}, cv::Scalar::all(0), 3);
-    const auto pair = findBoundaries(cannyEdges(image));
+    const auto edges = cannyEdges(image);
+    const auto pair = findBoundaries(edges);
+    const auto straight = findStraightEdges(edges);
+    const auto hasSide = [&](int x) {
+        return std::any_of(straight.begin(), straight.end(), [x](const Segment& line) {
+            return std::abs(line[0] - x) <= 2 && std::abs(line[2] - x) <= 2 &&
+                   std::abs(line[1] - line[3]) >= 60;
+        });
+    };
+    if (!hasSide(55) || !hasSide(265) ||
+        std::none_of(straight.begin(), straight.end(), [](const Segment& line) {
+            return std::abs(line[2] - line[0]) >= 190;
+        })) {
+        throw std::runtime_error("Straight-edge test missed either the long or the crosswise sides.");
+    }
+    cv::Mat circleImage(image.size(), CV_8UC3, cv::Scalar::all(0));
+    cv::circle(circleImage, {160, 110}, 28, cv::Scalar::all(255), cv::FILLED);
+    if (!findStraightEdges(cannyEdges(circleImage)).empty()) {
+        throw std::runtime_error("A circular boundary was mistaken for a straight edge.");
+    }
     if (!pair) throw std::runtime_error("Sloped test edges were not detected.");
     for (int i = 0; i < 2; ++i) {
         const auto [left, right] = extendToBorder((*pair)[i], image.size());
@@ -149,26 +198,41 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && fs::path(argv[1]) == "--self-test") {
             selfTest();
-            std::cout << "Boundary checks passed.\n";
+            std::cout << "Outer and straight edge checks passed.\n";
             return 0;
         }
-        if (argc != 3 && argc != 4) {
-            std::cerr << "Usage: canny_edges INPUT RESULT.png [EDGES.png]\n";
+        const fs::path mode = argc > 1 ? fs::path(argv[1]) : fs::path();
+        const bool outerMode = mode == "--outer";
+        const bool straightMode = mode == "--straight";
+        if ((outerMode && argc != 5) || (straightMode && argc != 4) ||
+            (!outerMode && !straightMode && (argc < 3 || argc > 4))) {
+            std::cerr << "Usage: canny_edges --outer INPUT RESULT.png EDGES.png\n"
+                         "       canny_edges --straight INPUT RESULT.png\n"
+                         "       canny_edges INPUT RESULT.png [EDGES.png]\n";
             return 2;
         }
-        auto image = readImage(argv[1]);
+        const int inputIndex = outerMode || straightMode ? 2 : 1;
+        auto image = readImage(argv[inputIndex]);
         const auto edges = cannyEdges(image);
-        if (argc == 4) writePng(argv[3], edges);
-        const auto pair = findBoundaries(edges);
-        if (!pair) throw std::runtime_error("Could not find two distinct, near-horizontal boundaries.");
+        if (straightMode) {
+            const auto lines = findStraightEdges(edges);
+            if (lines.empty()) throw std::runtime_error("Could not find straight edges.");
+            for (const auto& line : lines) {
+                cv::line(image, {line[0], line[1]}, {line[2], line[3]}, {0, 220, 255}, 1, cv::LINE_AA);
+            }
+        } else {
+            if (argc == inputIndex + 3) writePng(argv[inputIndex + 2], edges);
+            const auto pair = findBoundaries(edges);
+            if (!pair) throw std::runtime_error("Could not find two distinct, near-horizontal boundaries.");
 
-        const std::array<cv::Scalar, 2> colors{cv::Scalar(0, 0, 255), cv::Scalar(0, 255, 0)};
-        for (int i = 0; i < 2; ++i) {
-            const auto [left, right] = extendToBorder((*pair)[i], image.size());
-            cv::line(image, left, right, colors[i], 2, cv::LINE_AA);
-            std::cout << (i == 0 ? "Upper: " : "Lower: ") << left << " -> " << right << '\n';
+            const std::array<cv::Scalar, 2> colors{cv::Scalar(0, 0, 255), cv::Scalar(0, 255, 0)};
+            for (int i = 0; i < 2; ++i) {
+                const auto [left, right] = extendToBorder((*pair)[i], image.size());
+                cv::line(image, left, right, colors[i], 2, cv::LINE_AA);
+                std::cout << (i == 0 ? "Upper: " : "Lower: ") << left << " -> " << right << '\n';
+            }
         }
-        writePng(argv[2], image);
+        writePng(argv[inputIndex + 1], image);
         std::cout << "Saved result PNG.\n";
         return 0;
     } catch (const std::exception& error) {
